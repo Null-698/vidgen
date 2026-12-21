@@ -13,6 +13,8 @@ jobs:
       SD_REV: b76a6c3a84194cfbfd3cc36c368a825c40129e48
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/checkout@v4
         with:
           repository: leejet/stable-diffusion.cpp
