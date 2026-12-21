@@ -14,7 +14,8 @@ cp engine/LICENSE "$app/EngineLicense.txt"
 cp engine/ggml/LICENSE "$app/GGMLLicense.txt"
 plutil -lint "$app/Info.plist"
 if codesign -d "$app/Vidgen" 2>/dev/null; then codesign --remove-signature "$app/Vidgen"; fi
-xcrun lipo -verify_arch arm64 "$app/Vidgen"
+xcrun lipo "$app/Vidgen" -verify_arch arm64
+if codesign -d "$app/Vidgen" 2>/dev/null; then echo "Unexpected signature"; exit 1; fi
 zip -qr Vidgen.ipa Payload
 unzip -t Vidgen.ipa
 shasum -a 256 Vidgen.ipa
