@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 80
     env:
       SD_REV: b76a6c3a84194cfbfd3cc36c368a825c40129e48
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: native
-          key: ios17-v1-${{ env.SD_REV }}
+          key: ios17-intel-v1-${{ env.SD_REV }}
       - name: Compile Wan engine for iPhone
         run: |
           if [ ! -f native/libvid.a ]; then
