@@ -1,0 +1,44 @@
+name: Build unsigned iPhone IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 80
+    env:
+      SD_REV: b76a6c3a84194cfbfd3cc36c368a825c40129e48
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: leejet/stable-diffusion.cpp
+          ref: ${{ env.SD_REV }}
+          path: engine
+          submodules: recursive
+      - uses: actions/cache@v4
+        with:
+          path: native
+          key: ios17-v1-${{ env.SD_REV }}
+      - name: Compile Wan engine for iPhone
+        run: |
+          if [ ! -f native/libvid.a ]; then
+            cmake -S engine -B build -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -DSD_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DSD_BUILD_PCH=OFF -DBUILD_SHARED_LIBS=OFF
+            cmake --build build --target stable-diffusion --config Release --parallel 3 > compile.log 2>&1 || { grep -E 'error:|fatal error' compile.log | head -80; tail -30 compile.log; exit 1; }
+            mkdir -p native
+            find build -path '*/Release-iphoneos/*.a' > libs.txt
+            cat libs.txt
+            xcrun libtool -static -o native/libvid.a -filelist libs.txt
+          fi
+      - name: Package Vidgen
+        if: hashFiles('package.sh') != ''
+        run: bash package.sh
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('package.sh') != ''
+        with:
+          name: Vidgen-unsigned
+          path: Vidgen.ipa
+          if-no-files-found: error
