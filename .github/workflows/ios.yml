@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 80
     env:
       SD_REV: b76a6c3a84194cfbfd3cc36c368a825c40129e48
@@ -18,7 +18,7 @@ jobs:
           repository: leejet/stable-diffusion.cpp
           ref: ${{ env.SD_REV }}
           path: engine
-          submodules: recursive
+      - run: git -C engine submodule update --init --depth 1 ggml
       - uses: actions/cache@v4
         with:
           path: native
@@ -34,10 +34,8 @@ jobs:
             xcrun libtool -static -o native/libvid.a -filelist libs.txt
           fi
       - name: Package Vidgen
-        if: hashFiles('package.sh') != ''
         run: bash package.sh
       - uses: actions/upload-artifact@v4
-        if: hashFiles('package.sh') != ''
         with:
           name: Vidgen-unsigned
           path: Vidgen.ipa
