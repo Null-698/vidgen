@@ -11,11 +11,11 @@ jobs:
     timeout-minutes: 80
     env:
       SD_REV: b76a6c3a84194cfbfd3cc36c368a825c40129e48
+    steps:
       - name: Fetch Vidgen in its native Git object format
         run: |
           git clone --depth 1 https://github.com/Null-698/vidgen.git .
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          ref: main
       - uses: actions/checkout@v4
         with:
           repository: leejet/stable-diffusion.cpp
