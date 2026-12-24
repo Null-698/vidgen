@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import UIKit
+import CryptoKit
 
 struct Problem: LocalizedError {
     let errorDescription: String?
@@ -29,6 +30,13 @@ struct Weight {
               (try fm.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value == bytes else {
             throw Problem("Incomplete or changed download for " + label + ". Check your connection and retry.")
         }
+        if label == lipsWeight.label {
+            let data = try Data(contentsOf: tmp, options: .mappedIfSafe)
+            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard hash == "8e804de2ae264fdfad607339846dabcc728d84191e2fc3433b156c40c83f906c" else {
+                throw Problem("Lip model verification failed. Retry download.")
+            }
+        }
         if fm.fileExists(atPath: local.path) { try fm.removeItem(at: local) }
         try fm.moveItem(at: tmp, to: local)
     }
@@ -41,7 +49,7 @@ let weights = [
 ]
 
 enum Movie {
-    static func render(_ text: String, frames: Int, steps: Int) async throws -> (URL, [Int]) {
+    static func render(_ text: String, frames: Int, steps: Int, plan: SoundPlan, words: [Float]) async throws -> (URL, [Int], String?) {
         var message = [CChar](repeating: 0, count: 1024)
         guard let pixels = generate(weights[0].local.path, weights[1].local.path, weights[2].local.path,
                                     text, Int32(frames), Int32(steps), Int32.random(in: 1...Int32.max), &message)
@@ -67,7 +75,10 @@ enum Movie {
         guard writer.startWriting() else { throw writer.error ?? Problem("Cannot start MP4.") }
         writer.startSession(atSourceTime: .zero)
         guard let pool = adaptor.pixelBufferPool else { throw Problem("No video buffer pool.") }
-        for frame in 0..<frames {
+        let sync = plan.lipSync && !words.isEmpty ? try LipSync(words, start: plan.startSample(frames)) : nil
+        let factor = sync == nil ? 1 : 3
+        for tick in 0..<(frames * factor) {
+            let frame = tick / factor
             let limit = Date().addingTimeInterval(20)
             while !input.isReadyForMoreMediaData {
                 guard writer.status == .writing, Date() < limit else { throw writer.error ?? Problem("Encoder stalled.") }
@@ -88,7 +99,8 @@ enum Movie {
                 }
             }
             CVPixelBufferUnlockBaseAddress(b, [])
-            guard adaptor.append(b, withPresentationTime: CMTime(value: Int64(frame), timescale: 8))
+            try sync?.apply(b, frame: tick)
+            guard adaptor.append(b, withPresentationTime: CMTime(value: Int64(tick), timescale: Int32(8 * factor)))
                 else { throw writer.error ?? Problem("Failed to append a frame.") }
         }
         writer.endSession(atSourceTime: CMTime(value: Int64(frames), timescale: 8))
@@ -103,7 +115,7 @@ enum Movie {
                 changes[t] += abs(Int(pixels[i]) - Int(pixels[i - strideBytes]))
             }
         }
-        return (file, changes)
+        return (file, changes, sync?.note)
     }
 }
 
@@ -118,7 +130,13 @@ struct Studio: View {
     @State private var frames = 9
     @State private var steps = 12
     @ObservedObject private var downloads = Downloads.shared
-    private var ready: Bool { downloads.ready }
+    private var needsLips: Bool { sound.lipSync && sound.hasSpeech }
+    private var ready: Bool { downloads.ready && (!needsLips || downloads.lipsReady) }
+    private var actionLabel: String {
+        if ready { return "Generate video" }
+        if downloads.ready { return "Download lip sync · 145 MB" }
+        return needsLips ? "Download models · 6.29 GB" : "Download models · 6.15 GB"
+    }
     @State private var sound = SoundPlan()
     @State private var activity: String?
     @State private var failure: String?
@@ -156,7 +174,7 @@ struct Studio: View {
                         }.pickerStyle(.segmented)
                     }
                     Stepper("Sampling steps · " + String(steps), value: $steps, in: 8...32, step: 4)
-                    Text("320 × 192   /   8 fps   /   MP4").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text(needsLips ? "320 × 192   /   24 fps lips   /   MP4" : "320 × 192   /   8 fps   /   MP4").font(.caption.monospaced()).foregroundStyle(.secondary)
                     SoundControls(plan: $sound, frames: frames)
                     if let note = downloads.message { Text(note).foregroundStyle(.orange) }
                     if downloads.running {
@@ -166,7 +184,7 @@ struct Studio: View {
                         HStack { ProgressView(); Text(activity) }
                     } else {
                         Button(action: start) {
-                            Label(ready ? "Generate video" : "Download models · 6.15 GB", systemImage: ready ? "sparkles" : "arrow.down.circle")
+                            Label(actionLabel, systemImage: ready ? "sparkles" : "arrow.down.circle")
                                 .bold().frame(maxWidth: .infinity).padding(.vertical, 9)
                         }.buttonStyle(.borderedProminent).foregroundStyle(.black)
                          .disabled(ready && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -184,7 +202,7 @@ struct Studio: View {
         player?.pause()
         player = nil
         movie = nil
-        guard ready else { downloads.connect(start: true); return }
+        guard ready else { downloads.connect(start: true, lips: needsLips); return }
         activity = "Rendering on device…"
         Task { @MainActor in
             UIApplication.shared.isIdleTimerDisabled = true
@@ -193,10 +211,15 @@ struct Studio: View {
                 UIApplication.shared.isIdleTimerDisabled = false
             }
             do {
-                let (silent, peaks) = try await Movie.render(prompt, frames: frames, steps: steps)
+                let plan = sound
+                if plan.hasSpeech { activity = "Preparing dialogue…" }
+                let words = try await plan.prepare(frames)
+                activity = needsLips ? "Rendering and syncing lips…" : "Rendering on device…"
+                let (silent, peaks, note) = try await Movie.render(prompt, frames: frames, steps: steps, plan: plan, words: words)
+                failure = note
                 movie = silent
                 activity = "Mixing sound…"
-                let output = try await sound.mix(silent, prompt, peaks)
+                let output = try await plan.mix(silent, prompt, peaks, words: words)
                 movie = output
                 player = AVPlayer(url: output)
                 player?.play()

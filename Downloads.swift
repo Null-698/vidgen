@@ -12,6 +12,9 @@ final class TransferDelegate: NSObject, UIApplicationDelegate {
 final class Downloads: NSObject, ObservableObject, URLSessionDownloadDelegate, @unchecked Sendable {
     static let shared = Downloads()
     @Published var ready = weights.allSatisfy { $0.installed }
+    @Published var lipsReady = lipsWeight.installed
+    private var includeLips = false
+    private var requested: [Weight] { includeLips ? weights + [lipsWeight] : weights }
     @Published var running = false
     @Published var message: String?
     @Published var fraction = 0.0
@@ -26,13 +29,14 @@ final class Downloads: NSObject, ObservableObject, URLSessionDownloadDelegate, @
         return URLSession(configuration: config, delegate: self, delegateQueue: .main)
     }()
 
-    func connect(start: Bool = false) {
-        if start { message = nil; running = true }
+    func connect(start: Bool = false, lips: Bool = false) {
+        if start { includeLips = lips; message = nil; running = true }
         session.getAllTasks { tasks in
             DispatchQueue.main.async {
                 let active = tasks.filter { $0.state == .running || $0.state == .suspended }
                 var busy = false
-                for w in weights where !w.installed {
+                if active.contains(where: { $0.taskDescription == lipsWeight.label }) { self.includeLips = true }
+                for w in self.requested where !w.installed {
                     if let t = active.first(where: { $0.taskDescription == w.label }) {
                         self.received[w.label] = t.countOfBytesReceived
                         if t.state == .suspended { t.resume() }
@@ -52,9 +56,10 @@ final class Downloads: NSObject, ObservableObject, URLSessionDownloadDelegate, @
     }
     private func refresh() {
         ready = weights.allSatisfy { $0.installed }
-        let bytes = weights.map { $0.installed ? $0.bytes : received[$0.label, default: 0] }
-        fraction = min(1, Double(bytes.reduce(0,+)) / Double(weights.map(\.bytes).reduce(0,+)))
-        if ready { running = false; message = nil }
+        lipsReady = lipsWeight.installed
+        let bytes = requested.map { $0.installed ? $0.bytes : received[$0.label, default: 0] }
+        fraction = min(1, Double(bytes.reduce(0,+)) / Double(requested.map(\.bytes).reduce(0,+)))
+        if ready && (!includeLips || lipsReady) { running = false; message = nil }
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
@@ -62,7 +67,7 @@ final class Downloads: NSObject, ObservableObject, URLSessionDownloadDelegate, @
         refresh()
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard let w = weights.first(where: { $0.label == downloadTask.taskDescription }) else { return }
+        guard let w = (weights + [lipsWeight]).first(where: { $0.label == downloadTask.taskDescription }) else { return }
         do { try w.install(location, downloadTask.response) }
         catch { message = error.localizedDescription }
         refresh()

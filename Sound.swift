@@ -9,6 +9,21 @@ struct SoundPlan {
     var line = ""
     var voice = 0
     var speechStart = 0.0
+    var lipSync = false
+    var hasSpeech: Bool { !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    func startSample(_ frames: Int) -> Int {
+        Int((Double(frames - 1) * speechStart).rounded()) * 3000
+    }
+    func prepare(_ frames: Int) async throws -> [Float] {
+        if !hasSpeech { return [] }
+        let url = try await speech()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let words = try samples(url)
+        guard words.count + startSample(frames) <= frames * 3000 else {
+            throw Problem("Speech is too long. Choose more frames, an earlier start or fewer words.")
+        }
+        return words
+    }
 
     func speech() async throws -> URL {
         let dir = Bundle.main.bundleURL.appending(path: "Kokoro").path
@@ -28,22 +43,20 @@ struct SoundPlan {
         }
         return "Off"
     }
-    func mix(_ video: URL, _ prompt: String, _ changes: [Int]) async throws -> URL {
-        let bed = resolve(ambience, prompt, [("Rain","rain storm drizzle"),("Waves","ocean sea water lake boat sailboat beach river surf wave"),("Forest","forest bird wood jungle tree"),("City","car city traffic street road"),("Wind","wind mountain desert sky")])
-        let fx = resolve(effect, prompt, [("Door","door"),("Step","walk run footstep step jog"),("Splash","splash dive"),("Impact","hit crash punch slam impact"),("Whoosh","fly swoop whoosh zoom")])
-        let spoken = !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if bed == "Off" && fx == "Off" && !spoken { return video }
-        let total = changes.count * 3000
-        var mix = [Float](repeating: 0, count: total)
-        var voiceFile: URL?
-        defer { if let voiceFile { try? FileManager.default.removeItem(at: voiceFile) } }
-        func samples(_ url: URL) throws -> [Float] {
+    func samples(_ url: URL) throws -> [Float] {
             let file = try AVAudioFile(forReading: url)
             guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else { throw Problem("Cannot allocate audio.") }
             try file.read(into: buf)
             guard let p = buf.floatChannelData, buf.frameLength > 0, file.processingFormat.sampleRate == 24000 else { throw Problem("Invalid sound format.") }
             return Array(UnsafeBufferPointer(start: p[0], count: Int(buf.frameLength)))
         }
+    func mix(_ video: URL, _ prompt: String, _ changes: [Int], words: [Float]) async throws -> URL {
+        let bed = resolve(ambience, prompt, [("Rain","rain storm drizzle"),("Waves","ocean sea water lake boat sailboat beach river surf wave"),("Forest","forest bird wood jungle tree"),("City","car city traffic street road"),("Wind","wind mountain desert sky")])
+        let fx = resolve(effect, prompt, [("Door","door"),("Step","walk run footstep step jog"),("Splash","splash dive"),("Impact","hit crash punch slam impact"),("Whoosh","fly swoop whoosh zoom")])
+        let spoken = !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if bed == "Off" && fx == "Off" && !spoken { return video }
+        let total = changes.count * 3000
+        var mix = [Float](repeating: 0, count: total)
         func clip(_ name: String) throws -> [Float] {
             try samples(Bundle.main.bundleURL.appending(path: "Sounds/" + name + ".wav"))
         }
@@ -69,16 +82,7 @@ struct SoundPlan {
                 }
             }
         }
-        if spoken {
-            let url = try await speech()
-            voiceFile = url
-            let words = try samples(url)
-            let start = Int(Double(total-3000)*speechStart)
-            guard words.count <= total-start else {
-                throw Problem("Speech is too long. Choose more frames, an earlier start or fewer words. Silent MP4 saved.")
-            }
-            add(words, at: start, gain: 0.76)
-        }
+        if spoken { add(words, at: startSample(changes.count), gain: 0.76) }
         let peak = max(1, mix.map { abs($0) }.max() ?? 1)
         let wav = URL.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: wav) }
@@ -159,7 +163,14 @@ struct SoundControls: View {
                 }.disabled(busy)
             }
             if !note.isEmpty { Text(note).font(.caption) }
-            if !plan.line.isEmpty { timing("Speech", $plan.speechStart) }
+            if plan.hasSpeech {
+                timing("Speech", $plan.speechStart)
+                Toggle("Lip sync", isOn: $plan.lipSync)
+                if plan.lipSync {
+                    Text("Use one front-facing speaker in close-up. Wav2Lip GAN · 145 MB once · personal, noncommercial use only.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }.padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
     func menu(_ title: String, _ value: Binding<String>, _ options: [String]) -> some View {
