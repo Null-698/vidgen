@@ -26,7 +26,7 @@ static double hz(double m) {
     return m < 15 ? m/.015 : 1000*exp((m-15)*log(6.4)/27);
 }
 
-// Kokoro 24 kHz to Wav2Lip 16 kHz. Band-limit before fractional resampling.
+// Pocket TTS 24 kHz to Wav2Lip 16 kHz. Band-limit before fractional resampling.
 static int features(LipEngine *e, const float *pcm, int n) {
     int size = 2*n/3;
     e->count=n;

@@ -39,7 +39,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: voice/*.tar.bz2
-          key: kokoro-en019-sherpa11220
+          key: pocket-sherpa11239
       - run: bash voice.sh
       - name: Package Vidgen
         run: bash package.sh

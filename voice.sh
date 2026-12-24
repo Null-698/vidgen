@@ -6,7 +6,5 @@ fetch() {
   echo "$3  $2" | shasum -a 256 -c -
   tar xjf "$2"
 }
-fetch v1.12.20 sherpa-onnx-v1.12.20-ios.tar.bz2 1afdc4175326411522c575b6774a62b8fd37201cdb8a9850af2faff459b9b145
-fetch tts-models kokoro-en-v0_19.tar.bz2 912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7
+fetch v1.12.39 sherpa-onnx-v1.12.39-ios.tar.bz2 0a173802a5999f97bcf8cdfee320ec69d70f469405beab1c4e44ab08af23b15a
 find . -path '*/ios-arm64/*.a' -o -name c-api.h
-ls kokoro-en-v0_19

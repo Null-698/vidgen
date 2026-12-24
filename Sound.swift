@@ -7,31 +7,24 @@ struct SoundPlan {
     var autoTiming = true
     var cue = 0.5
     var line = ""
-    var voice = 0
+    var delivery = Delivery()
     var speechStart = 0.0
     var lipSync = false
     var hasSpeech: Bool { !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     func startSample(_ frames: Int) -> Int {
         Int((Double(frames - 1) * speechStart).rounded()) * 3000
     }
-    func prepare(_ frames: Int) async throws -> [Float] {
-        if !hasSpeech { return [] }
-        let url = try await speech()
-        defer { try? FileManager.default.removeItem(at: url) }
-        let words = try samples(url)
-        guard words.count + startSample(frames) <= frames * 3000 else {
-            throw Problem("Speech is too long. Choose more frames, an earlier start or fewer words.")
-        }
-        return words
+    func take(_ frames: Int, _ prompt: String) async throws -> Take {
+        try await Pocket.shared.render(line.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       delivery.resolved(prompt), available: frames * 3000 - startSample(frames))
     }
-
-    func speech() async throws -> URL {
-        let dir = Bundle.main.bundleURL.appending(path: "Kokoro").path
-        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
-        guard speakLine(dir, line, Int32(voice), file.path) != 0 else {
-            throw Problem("Kokoro could not speak this line. Try a short English sentence.")
+    func prepare(_ frames: Int, _ prompt: String) async throws -> [Float] {
+        if !hasSpeech { return [] }
+        let audio = try await take(frames, prompt)
+        guard audio.samples.count + startSample(frames) <= frames * 3000 else {
+            throw Problem("Dialogue exceeds the available time. Choose more frames, an earlier start or fewer words.")
         }
-        return file
+        return audio.samples
     }
 
     func resolve(_ choice: String, _ prompt: String, _ rules: [(String,String)]) -> String {
@@ -51,7 +44,7 @@ struct SoundPlan {
             return Array(UnsafeBufferPointer(start: p[0], count: Int(buf.frameLength)))
         }
     func mix(_ video: URL, _ prompt: String, _ changes: [Int], words: [Float]) async throws -> URL {
-        let bed = resolve(ambience, prompt, [("Rain","rain storm drizzle"),("Waves","ocean sea water lake boat sailboat beach river surf wave"),("Forest","forest bird wood jungle tree"),("City","car city traffic street road"),("Wind","wind mountain desert sky")])
+        let bed = resolve(ambience, prompt, [("Fireplace","fire fireplace campfire hearth"),("Rain","rain storm drizzle"),("Waves","ocean sea water lake boat sailboat beach river surf wave"),("Forest","forest bird wood jungle tree"),("City","car city traffic street road"),("Wind","wind mountain desert sky")])
         let fx = resolve(effect, prompt, [("Door","door"),("Step","walk run footstep step jog"),("Splash","splash dive"),("Impact","hit crash punch slam impact"),("Whoosh","fly swoop whoosh zoom")])
         let spoken = !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if bed == "Off" && fx == "Off" && !spoken { return video }
@@ -122,13 +115,15 @@ struct SoundControls: View {
     @Binding var plan: SoundPlan
     let frames: Int
     @State private var preview: AVAudioPlayer?
-    @State private var busy = false
+    let prompt: String
+    @Binding var busy: Bool
+    @ObservedObject private var downloads = Downloads.shared
     @State private var note = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Scene audio", systemImage: "waveform").font(.headline)
             HStack {
-                menu("Ambience", $plan.ambience, ["Auto","Off","Rain","Forest","City","Waves","Wind"])
+                menu("Ambience", $plan.ambience, ["Auto","Off","Rain","Forest","City","Waves","Wind","Fireplace"])
                 Spacer()
                 menu("Effect", $plan.effect, ["Auto","Off","Step","Door","Impact","Splash","Whoosh"])
             }
@@ -139,25 +134,29 @@ struct SoundControls: View {
             Text("Auto uses prompt keywords. Unmatched layers stay silent.").font(.caption).foregroundStyle(.secondary)
             Divider()
             TextField("English dialogue · optional", text: $plan.line).textFieldStyle(.roundedBorder)
-            HStack {
-                Picker("Voice", selection: $plan.voice) {
-                    ForEach(0..<11, id: \.self) { n in Text("Kokoro " + String(n+1)).tag(n) }
-                }
-                Spacer()
-                Button(busy ? "Preparing…" : "Preview") {
+            VoiceControls(settings: $plan.delivery, prompt: prompt)
+            if !downloads.voiceReady {
+                Button("Download Pocket TTS · 534 MB") { downloads.connect(files: pocketWeights) }
+                    .disabled(downloads.running)
+            } else {
+                Button(busy ? "Preparing…" : "Preview voice") {
                     var sample = plan
-                    if sample.line.isEmpty { sample.line = "Ready when you are." }
+                    if !sample.hasSpeech { sample.line = "Ready when you are." }
                     busy = true
                     note = ""
+                    let available = Double(frames * 3000 - sample.startSample(frames)) / 24000
                     Task { @MainActor in
                         defer { busy = false }
                         do {
-                            let url = try await sample.speech()
+                            let take = try await sample.take(frames, prompt)
+                            let url = URL.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
                             defer { try? FileManager.default.removeItem(at: url) }
+                            try take.write(url)
                             let player = try AVAudioPlayer(data: Data(contentsOf: url))
                             preview = player
                             player.play()
-                            note = String(format: "%.2f s voice · %.2f s video", player.duration, Double(frames)/8)
+                            let status = take.duration > available ? " · Too long" : (take.adjusted ? " · Fitted" : "")
+                            note = String(format: "%.2f s of %.2f s · %.2f×", take.duration, available, take.rate) + status
                         } catch { note = error.localizedDescription }
                     }
                 }.disabled(busy)
@@ -171,7 +170,7 @@ struct SoundControls: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-        }.padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        }.disabled(busy).padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
     func menu(_ title: String, _ value: Binding<String>, _ options: [String]) -> some View {
         VStack(alignment: .leading) {

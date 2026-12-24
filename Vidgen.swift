@@ -12,8 +12,10 @@ struct Weight {
     let label: String
     let source: String
     let bytes: Int64
+    var filename: String? = nil
+    var digest: String? = nil
     var remote: URL { URL(string: "https://huggingface.co/" + source)! }
-    var local: URL { URL.applicationSupportDirectory.appending(path: remote.lastPathComponent) }
+    var local: URL { URL.applicationSupportDirectory.appending(path: filename ?? remote.lastPathComponent) }
     var installed: Bool {
         let info = try? FileManager.default.attributesOfItem(atPath: local.path)
         return (info?[.size] as? NSNumber)?.int64Value == bytes
@@ -30,11 +32,11 @@ struct Weight {
               (try fm.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value == bytes else {
             throw Problem("Incomplete or changed download for " + label + ". Check your connection and retry.")
         }
-        if label == lipsWeight.label {
+        if let expected = digest ?? (label == lipsWeight.label ? "8e804de2ae264fdfad607339846dabcc728d84191e2fc3433b156c40c83f906c" : nil) {
             let data = try Data(contentsOf: tmp, options: .mappedIfSafe)
             let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            guard hash == "8e804de2ae264fdfad607339846dabcc728d84191e2fc3433b156c40c83f906c" else {
-                throw Problem("Lip model verification failed. Retry download.")
+            guard hash == expected else {
+                throw Problem("Model file verification failed. Retry download.")
             }
         }
         if fm.fileExists(atPath: local.path) { try fm.removeItem(at: local) }
@@ -131,12 +133,18 @@ struct Studio: View {
     @State private var steps = 12
     @ObservedObject private var downloads = Downloads.shared
     private var needsLips: Bool { sound.lipSync && sound.hasSpeech }
-    private var ready: Bool { downloads.ready && (!needsLips || downloads.lipsReady) }
+    private var required: [Weight] {
+        weights + (needsLips ? [lipsWeight] : []) + (sound.hasSpeech ? pocketWeights : [])
+    }
+    private var ready: Bool {
+        downloads.ready && (!needsLips || downloads.lipsReady) && (!sound.hasSpeech || downloads.voiceReady)
+    }
     private var actionLabel: String {
         if ready { return "Generate video" }
-        if downloads.ready { return "Download lip sync · 145 MB" }
-        return needsLips ? "Download models · 6.29 GB" : "Download models · 6.15 GB"
+        let bytes = required.filter { !$0.installed }.reduce(Int64(0)) { $0 + $1.bytes }
+        return "Download · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
+    @State private var previewBusy = false
     @State private var sound = SoundPlan()
     @State private var activity: String?
     @State private var failure: String?
@@ -175,7 +183,7 @@ struct Studio: View {
                     }
                     Stepper("Sampling steps · " + String(steps), value: $steps, in: 8...32, step: 4)
                     Text(needsLips ? "320 × 192   /   24 fps lips   /   MP4" : "320 × 192   /   8 fps   /   MP4").font(.caption.monospaced()).foregroundStyle(.secondary)
-                    SoundControls(plan: $sound, frames: frames)
+                    SoundControls(plan: $sound, frames: frames, prompt: prompt, busy: $previewBusy)
                     if let note = downloads.message { Text(note).foregroundStyle(.orange) }
                     if downloads.running {
                         ProgressView(value: downloads.fraction)
@@ -187,7 +195,7 @@ struct Studio: View {
                             Label(actionLabel, systemImage: ready ? "sparkles" : "arrow.down.circle")
                                 .bold().frame(maxWidth: .infinity).padding(.vertical, 9)
                         }.buttonStyle(.borderedProminent).foregroundStyle(.black)
-                         .disabled(ready && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                         .disabled(previewBusy || ready && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if let failure { Text(failure).foregroundStyle(.orange) }
                     Text(ready ? "Keep Vidgen open while rendering. Start with 9 frames. Larger clips may exceed iOS memory limits. Videos save to Files → On My iPhone → Vidgen." : "Downloads continue over Wi-Fi with the screen locked. Avoid force-quitting. Completed files are reused.")
@@ -202,7 +210,7 @@ struct Studio: View {
         player?.pause()
         player = nil
         movie = nil
-        guard ready else { downloads.connect(start: true, lips: needsLips); return }
+        guard ready else { downloads.connect(files: required); return }
         activity = "Rendering on device…"
         Task { @MainActor in
             UIApplication.shared.isIdleTimerDisabled = true
@@ -213,7 +221,7 @@ struct Studio: View {
             do {
                 let plan = sound
                 if plan.hasSpeech { activity = "Preparing dialogue…" }
-                let words = try await plan.prepare(frames)
+                let words = try await plan.prepare(frames, prompt)
                 activity = needsLips ? "Rendering and syncing lips…" : "Rendering on device…"
                 let (silent, peaks, note) = try await Movie.render(prompt, frames: frames, steps: steps, plan: plan, words: words)
                 failure = note
