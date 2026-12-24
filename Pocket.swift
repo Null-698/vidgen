@@ -46,7 +46,9 @@ actor Pocket {
         let trimmed = Array(raw[max(0,first-480)..<min(raw.count,last+961)])
         let rate = fittedRate(cast.rate, samples: trimmed.count, available: available, enabled: cast.fit)
         let samples = try retime(trimmed, rate: rate, pitch: cast.cents)
-        let take = Take(samples: samples, rate: rate, adjusted: rate > cast.rate + 0.001)
+        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+        guard peak > 0.0001, peak.isFinite else { throw Problem("The adjusted dialogue is silent.") }
+        let take = Take(samples: samples.map { $0 * (0.76 / peak) }, rate: rate, adjusted: rate > cast.rate + 0.001)
         cached = (line,cast,available,take)
         return take
     }

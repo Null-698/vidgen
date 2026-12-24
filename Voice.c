@@ -1,6 +1,7 @@
 #include "c-api.h"
 #include "Generate.h"
 #include <stdio.h>
+#include <math.h>
 
 int speakLine(const char *dir, const char *text, const float *reference,
               int count, int hz, int temp, const char *out) {
@@ -27,7 +28,13 @@ int speakLine(const char *dir, const char *text, const float *reference,
     const SherpaOnnxOfflineTts *tts=SherpaOnnxCreateOfflineTts(&cfg);
     if (!tts) return 0;
     SherpaOnnxGenerationConfig gen={0};
-    gen.reference_audio=reference;
+    // EARS recordings have substantially less headroom usage than VCTK.
+    float peak = 0;
+    for (int i=0;i<count;i++) peak=fmaxf(peak,fabsf(reference[i]));
+    float *condition = peak > 0.00001f ? malloc(sizeof(float)*count) : NULL;
+    if (!condition) { SherpaOnnxDestroyOfflineTts(tts); return 0; }
+    for (int i=0;i<count;i++) condition[i]=reference[i]*(0.8f/peak);
+    gen.reference_audio=condition;
     gen.reference_audio_len=count;
     gen.reference_sample_rate=hz;
     gen.speed=1;
@@ -37,6 +44,7 @@ int speakLine(const char *dir, const char *text, const float *reference,
     snprintf(extra,sizeof extra,"{\"seed\":42,\"temperature\":0.%02d,\"max_reference_audio_len\":10.0}",temp);
     gen.extra=extra;
     const SherpaOnnxGeneratedAudio *audio=SherpaOnnxOfflineTtsGenerateWithConfig(tts,text,&gen,NULL,NULL);
+    free(condition);
     int ok=0;
     if (audio) {
         if (audio->n>0 && audio->sample_rate==24000)
