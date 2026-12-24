@@ -1,6 +1,6 @@
 # Vidgen
 
-Experimental on-device Wan 2.1 1.3B text-to-video for iPhone. Silent MP4 output. The unsigned IPA requires signing before installation.
+Experimental on-device Wan 2.1 1.3B text-to-video for iPhone. MP4 output with optional scene sound and offline English dialogue. The unsigned IPA requires signing before installation.
 
 ## Build and install
 
@@ -8,11 +8,22 @@ Open Actions → Build unsigned iPhone IPA. Choose the latest successful app run
 
 ## First render
 
-Download about 6.15 GB over Wi-Fi. Keep the app in the foreground. The download uses Hugging Face and checks file sizes. Once all three files are present, turn on airplane mode to test local inference. Try the sample prompt with 9 frames at 12 steps. Share the silent MP4 or open Files → On My iPhone → Vidgen. At 8 fps the three presets last about 1.1, 2.1 and 3.1 seconds.
+Download about 6.15 GB over Wi-Fi. Keep the app in the foreground. The download uses Hugging Face and checks file sizes. Once all three files are present, turn on airplane mode to test local inference. Try the sample prompt with 9 frames at 12 steps. Share the MP4 or open Files → On My iPhone → Vidgen. At 8 fps the three presets last about 1.1, 2.1 and 3.1 seconds.
 
-Experimental. No physical iPhone validation yet. Long render times, heat, noisy results and termination by iOS under memory pressure are possible. The IPA includes no weights. Removing the app deletes local models and videos. Back up wanted clips first.
+Experimental. No physical iPhone validation yet. Long render times, heat, noisy results and termination by iOS under memory pressure are possible. The IPA includes the English voice model. Download video weights in-app over Wi-Fi. You can leave Vidgen or lock your phone during downloads. iOS schedules the transfers and force-quitting can cancel them. Keep the app open during rendering. Removing the app deletes local models and videos. Back up wanted clips first.
+
+## Sound controls
+
+- Write English speech in the dialogue field and preview the selected Kokoro voice. Check the duration before rendering. For longer lines use 25 frames. Speech must fit inside the video after the chosen start time. If mixing fails, the silent render stays available.
+- Auto chooses a bundled ambience and effect from English keywords. Pick an explicit sound if the prompt has no matching words. Set both to Off and leave dialogue empty for silent video.
+- The automatic effect cue follows the largest change in pixel intensity between consecutive frames. Footsteps repeat every half second. Camera motion can shift the cue. Turn off motion sync to set the effect frame manually. The speech slider controls start time independently. No lip animation or music.
+- Test background transfers by starting setup on Wi-Fi, locking the phone, and reopening after transfer. Verify an airplane-mode voice preview, then render a clip and check the exported audio in Files.
 
 ## Components
+
+- [Kokoro English v0.19](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) via [sherpa-onnx v1.12.20](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.12.20), ONNX Runtime and eSpeak NG phonemization. See voice.sh for pinned archives and checksums.
+- Bundled ambience and effects created with Sound, converted to mono PCM at 24 kHz.
+
 
 - [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and GGML with Metal. See licenses inside the app bundle.
 - [Wan 2.1 1.3B T2V FP16 and VAE](https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged)
