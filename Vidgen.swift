@@ -18,14 +18,13 @@ struct Weight {
         return (info?[.size] as? NSNumber)?.int64Value == bytes
     }
 
-    func fetch() async throws {
+    func install(_ tmp: URL, _ response: URLResponse?) throws {
         let fm = FileManager.default
         var dir = local.deletingLastPathComponent()
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         var flags = URLResourceValues()
         flags.isExcludedFromBackup = true
         try dir.setResourceValues(flags)
-        let (tmp, response) = try await URLSession.shared.download(from: remote)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               (try fm.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value == bytes else {
             throw Problem("Incomplete or changed download for " + label + ". Check your connection and retry.")
@@ -42,7 +41,7 @@ let weights = [
 ]
 
 enum Movie {
-    static func render(_ text: String, frames: Int, steps: Int) async throws -> URL {
+    static func render(_ text: String, frames: Int, steps: Int) async throws -> (URL, [Int]) {
         var message = [CChar](repeating: 0, count: 1024)
         guard let pixels = generate(weights[0].local.path, weights[1].local.path, weights[2].local.path,
                                     text, Int32(frames), Int32(steps), Int32.random(in: 1...Int32.max), &message)
@@ -96,12 +95,21 @@ enum Movie {
         input.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? Problem("Export failed.") }
-        return file
+        var changes = [Int](repeating: 0, count: frames)
+        let strideBytes = 320 * 192 * 3
+        for t in 1..<frames {
+            for offset in stride(from: 0, to: strideBytes, by: 21) {
+                let i = t * strideBytes + offset
+                changes[t] += abs(Int(pixels[i]) - Int(pixels[i - strideBytes]))
+            }
+        }
+        return (file, changes)
     }
 }
 
 @main
 struct Vidgen: App {
+    @UIApplicationDelegateAdaptor(TransferDelegate.self) var delegate
     var body: some Scene { WindowGroup { Studio().preferredColorScheme(.dark) } }
 }
 
@@ -109,7 +117,9 @@ struct Studio: View {
     @State private var prompt = "A red sailboat glides across a still alpine lake at sunrise. Slow camera pan, warm light on the ripples."
     @State private var frames = 9
     @State private var steps = 12
-    @State private var ready = weights.allSatisfy { $0.installed }
+    @ObservedObject private var downloads = Downloads.shared
+    private var ready: Bool { downloads.ready }
+    @State private var sound = SoundPlan()
     @State private var activity: String?
     @State private var failure: String?
     @State private var player: AVPlayer?
@@ -146,8 +156,13 @@ struct Studio: View {
                         }.pickerStyle(.segmented)
                     }
                     Stepper("Sampling steps · " + String(steps), value: $steps, in: 8...32, step: 4)
-                    Text("320 × 192   /   8 fps   /   Silent MP4").font(.caption.monospaced()).foregroundStyle(.secondary)
-                    if let activity {
+                    Text("320 × 192   /   8 fps   /   MP4").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    SoundControls(plan: $sound, frames: frames)
+                    if let note = downloads.message { Text(note).foregroundStyle(.orange) }
+                    if downloads.running {
+                        ProgressView(value: downloads.fraction)
+                        Text("Downloading on Wi-Fi · " + downloads.fraction.formatted(.percent))
+                    } else if let activity {
                         HStack { ProgressView(); Text(activity) }
                     } else {
                         Button(action: start) {
@@ -157,38 +172,38 @@ struct Studio: View {
                          .disabled(ready && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if let failure { Text(failure).foregroundStyle(.orange) }
-                    Text(ready ? "Keep Vidgen open while rendering. Start with 9 frames. Larger clips may exceed iOS memory limits. Videos save to Files → On My iPhone → Vidgen." : "Download once from Hugging Face over Wi-Fi. Completed files are reused. After setup, prompts and rendering stay on this iPhone.")
+                    Text(ready ? "Keep Vidgen open while rendering. Start with 9 frames. Larger clips may exceed iOS memory limits. Videos save to Files → On My iPhone → Vidgen." : "Downloads continue over Wi-Fi with the screen locked. Avoid force-quitting. Completed files are reused.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }.padding(20).disabled(activity != nil)
             }.scrollDismissesKeyboard(.interactively).navigationTitle("Vidgen")
-        }.tint(mint)
+        }.tint(mint).onAppear { downloads.connect() }
     }
 
     private func start() {
         failure = nil
         player?.pause()
-        let rendering = ready
-        activity = rendering ? "Rendering on device…" : "Preparing download…"
+        player = nil
+        movie = nil
+        guard ready else { downloads.connect(start: true); return }
+        activity = "Rendering on device…"
         Task { @MainActor in
             UIApplication.shared.isIdleTimerDisabled = true
             defer {
                 activity = nil
                 UIApplication.shared.isIdleTimerDisabled = false
-                ready = weights.allSatisfy { $0.installed }
             }
             do {
-                if rendering {
-                    let output = try await Movie.render(prompt, frames: frames, steps: steps)
-                    movie = output
-                    player = AVPlayer(url: output)
-                    player?.play()
-                } else {
-                    for weight in weights where !weight.installed {
-                        activity = "Downloading " + weight.label + "…"
-                        try await weight.fetch()
-                    }
-                }
-            } catch { failure = error.localizedDescription }
+                let (silent, peaks) = try await Movie.render(prompt, frames: frames, steps: steps)
+                movie = silent
+                activity = "Mixing sound…"
+                let output = try await sound.mix(silent, prompt, peaks)
+                movie = output
+                player = AVPlayer(url: output)
+                player?.play()
+            } catch {
+                failure = error.localizedDescription
+                if let movie { player = AVPlayer(url: movie) }
+            }
         }
     }
 }

@@ -1,0 +1,179 @@
+import AVFoundation
+import SwiftUI
+
+struct SoundPlan {
+    var ambience = "Auto"
+    var effect = "Auto"
+    var autoTiming = true
+    var cue = 0.5
+    var line = ""
+    var voice = 0
+    var speechStart = 0.0
+
+    func speech() async throws -> URL {
+        let dir = Bundle.main.bundleURL.appending(path: "Kokoro").path
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
+        guard speakLine(dir, line, Int32(voice), file.path) != 0 else {
+            throw Problem("Kokoro could not speak this line. Try a short English sentence.")
+        }
+        return file
+    }
+
+    func resolve(_ choice: String, _ prompt: String, _ rules: [(String,String)]) -> String {
+        if choice != "Auto" { return choice }
+        let words = prompt.lowercased().split { !$0.isLetter }
+        for (name, list) in rules {
+            let keys = list.split(separator: " ")
+            if words.contains(where: { word in keys.contains(where: { word.hasPrefix($0) }) }) { return name }
+        }
+        return "Off"
+    }
+    func mix(_ video: URL, _ prompt: String, _ changes: [Int]) async throws -> URL {
+        let bed = resolve(ambience, prompt, [("Rain","rain storm drizzle"),("Waves","ocean sea water lake boat sailboat beach river surf wave"),("Forest","forest bird wood jungle tree"),("City","car city traffic street road"),("Wind","wind mountain desert sky")])
+        let fx = resolve(effect, prompt, [("Door","door"),("Step","walk run footstep step jog"),("Splash","splash dive"),("Impact","hit crash punch slam impact"),("Whoosh","fly swoop whoosh zoom")])
+        let spoken = !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if bed == "Off" && fx == "Off" && !spoken { return video }
+        let total = changes.count * 3000
+        var mix = [Float](repeating: 0, count: total)
+        var voiceFile: URL?
+        defer { if let voiceFile { try? FileManager.default.removeItem(at: voiceFile) } }
+        func samples(_ url: URL) throws -> [Float] {
+            let file = try AVAudioFile(forReading: url)
+            guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else { throw Problem("Cannot allocate audio.") }
+            try file.read(into: buf)
+            guard let p = buf.floatChannelData, buf.frameLength > 0, file.processingFormat.sampleRate == 24000 else { throw Problem("Invalid sound format.") }
+            return Array(UnsafeBufferPointer(start: p[0], count: Int(buf.frameLength)))
+        }
+        func clip(_ name: String) throws -> [Float] {
+            try samples(Bundle.main.bundleURL.appending(path: "Sounds/" + name + ".wav"))
+        }
+        func add(_ track: [Float], at start: Int, gain: Float) {
+            let scale = gain / max(0.001, track.map { abs($0) }.max() ?? 1)
+            for i in 0..<min(track.count, total-start) {
+                let fade = min(1, Float(min(i, min(track.count-i, total-start-i))) / 120)
+                mix[start+i] += track[i] * scale * fade
+            }
+        }
+        if bed != "Off" { add(try clip(bed), at: 0, gain: spoken ? 0.13 : 0.32) }
+        if fx != "Off" {
+            let sound = try clip(fx)
+            let peak = changes.indices.max { changes[$0] < changes[$1] } ?? 0
+            let position = autoTiming ? peak * 3000 : Int(Double(total-3000) * cue)
+            let threshold = (sound.map { abs($0) }.max() ?? 0) * 0.12
+            let onset = sound.firstIndex { abs($0) >= threshold } ?? 0
+            let hit = Array(sound.dropFirst(max(0,onset-120)))
+            add(hit, at: position, gain: 0.43)
+            if fx == "Step" && autoTiming {
+                for i in stride(from: position % 12000, to: total, by: 12000) where i != position {
+                    add(hit, at: i, gain: 0.32)
+                }
+            }
+        }
+        if spoken {
+            let url = try await speech()
+            voiceFile = url
+            let words = try samples(url)
+            let start = Int(Double(total-3000)*speechStart)
+            guard words.count <= total-start else {
+                throw Problem("Speech is too long. Choose more frames, an earlier start or fewer words. Silent MP4 saved.")
+            }
+            add(words, at: start, gain: 0.76)
+        }
+        let peak = max(1, mix.map { abs($0) }.max() ?? 1)
+        let wav = URL.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: wav) }
+        do {
+            let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(total))!
+            buffer.frameLength = buffer.frameCapacity
+            for i in mix.indices { buffer.floatChannelData![0][i] = mix[i] / peak }
+            let audio = try AVAudioFile(forWriting: wav, settings: format.settings)
+            try audio.write(from: buffer)
+        }
+        let comp = AVMutableComposition()
+        for (kind,url) in [(AVMediaType.video,video),(.audio,wav)] {
+            let asset = AVURLAsset(url: url)
+            guard let source = try await asset.loadTracks(withMediaType: kind).first,
+                  let dest = comp.addMutableTrack(withMediaType: kind, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw Problem("Missing media track.") }
+            let range = CMTimeRange(start: .zero, duration: CMTime(value: Int64(total), timescale: 24000))
+            try dest.insertTimeRange(range, of: source, at: .zero)
+        }
+        guard let export = AVAssetExportSession(asset: comp, presetName: AVAssetExportPresetHighestQuality)
+        else { throw Problem("Audio export unavailable.") }
+        let output = video.deletingLastPathComponent().appending(path: "Vidgen-" + UUID().uuidString + ".mp4")
+        export.outputURL = output
+        export.outputFileType = .mp4
+        await export.export()
+        guard export.status == .completed else {
+            try? FileManager.default.removeItem(at: output)
+            throw export.error ?? Problem("Audio export failed.")
+        }
+        try? FileManager.default.removeItem(at: video)
+        return output
+    }
+}
+
+struct SoundControls: View {
+    @Binding var plan: SoundPlan
+    let frames: Int
+    @State private var preview: AVAudioPlayer?
+    @State private var busy = false
+    @State private var note = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Scene audio", systemImage: "waveform").font(.headline)
+            HStack {
+                menu("Ambience", $plan.ambience, ["Auto","Off","Rain","Forest","City","Waves","Wind"])
+                Spacer()
+                menu("Effect", $plan.effect, ["Auto","Off","Step","Door","Impact","Splash","Whoosh"])
+            }
+            if plan.effect != "Off" {
+                Toggle("Sync to strongest motion", isOn: $plan.autoTiming)
+                if !plan.autoTiming { timing("Effect", $plan.cue) }
+            }
+            Text("Auto uses prompt keywords. Unmatched layers stay silent.").font(.caption).foregroundStyle(.secondary)
+            Divider()
+            TextField("English dialogue · optional", text: $plan.line).textFieldStyle(.roundedBorder)
+            HStack {
+                Picker("Voice", selection: $plan.voice) {
+                    ForEach(0..<11, id: \.self) { n in Text("Kokoro " + String(n+1)).tag(n) }
+                }
+                Spacer()
+                Button(busy ? "Preparing…" : "Preview") {
+                    var sample = plan
+                    if sample.line.isEmpty { sample.line = "Ready when you are." }
+                    busy = true
+                    note = ""
+                    Task { @MainActor in
+                        defer { busy = false }
+                        do {
+                            let url = try await sample.speech()
+                            defer { try? FileManager.default.removeItem(at: url) }
+                            let player = try AVAudioPlayer(data: Data(contentsOf: url))
+                            preview = player
+                            player.play()
+                            note = String(format: "%.2f s voice · %.2f s video", player.duration, Double(frames)/8)
+                        } catch { note = error.localizedDescription }
+                    }
+                }.disabled(busy)
+            }
+            if !note.isEmpty { Text(note).font(.caption) }
+            if !plan.line.isEmpty { timing("Speech", $plan.speechStart) }
+        }.padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+    func menu(_ title: String, _ value: Binding<String>, _ options: [String]) -> some View {
+        VStack(alignment: .leading) {
+            Text(title).font(.caption)
+            Picker(title, selection: value) {
+                ForEach(options, id: \.self) { Text($0).tag($0) }
+            }
+        }
+    }
+    func timing(_ label: String, _ value: Binding<Double>) -> some View {
+        VStack {
+            Text(label + String(format: " · %.2f s", value.wrappedValue * Double(frames-1)/8))
+            Slider(value: value, in: 0...1, step: 1/Double(frames-1))
+        }
+    }
+}

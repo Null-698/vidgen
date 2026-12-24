@@ -36,6 +36,11 @@ jobs:
             cat libs.txt
             xcrun libtool -static -o native/libvid.a -filelist libs.txt
           fi
+      - uses: actions/cache@v4
+        with:
+          path: voice/*.tar.bz2
+          key: kokoro-en019-sherpa11220
+      - run: bash voice.sh
       - name: Package Vidgen
         run: bash package.sh
       - uses: actions/upload-artifact@v4
